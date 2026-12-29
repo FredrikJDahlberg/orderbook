@@ -1,0 +1,3 @@
+rootProject.name = 'orderbook-example'
+
+includeBuild '..'  // the folder of the order book's repository

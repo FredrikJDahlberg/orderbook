@@ -1,18 +1,16 @@
 # orderbook
 
+[![ci](https://github.com/FredrikJDahlberg/orderbook/actions/workflows/ci.yml/badge.svg)](https://github.com/FredrikJDahlberg/orderbook/actions/workflows/ci.yml)
+
 Follows the order books of a market, for one or many instruments. It matches nothing: it shows what a feed says. There
 are two versions that do the same: a header-only C++20 library without dependencies, and one for [Java 21](#java).
 
 ```cpp
-#include "org/limitless/orderbook/OrderBook.hpp"
-
-using namespace org::limitless::orderbook;
-
 OrderStore store(1'000'000); // room for the live orders of all books that share it
 OrderBook<> ericsson(store);
 
-if (ericsson.add(17, Side::BID, 99'4000, 500) != Result::OK) { /* the feed or the capacity is wrong */ }
-(void)ericsson.reduce(17, 200); // partly executed or cancelled
+if (ericsson.add(17, Side::BID, 99'4000, 500) != Result::OK) { /* messages were lost, or there is no room */ }
+if (ericsson.reduce(17, 200) != Result::OK) { /* the same */ } // partly executed or cancelled
 
 if (ericsson.endOfEvent() == 0) // the best level of a side may have changed
 {
@@ -20,7 +18,28 @@ if (ericsson.endOfEvent() == 0) // the best level of a side may have changed
 }
 ```
 
-Prices are integers in whatever unit the feed has.
+Prices are integers in whatever unit the feed has. The whole program is [Example.cpp](examples/Example.cpp), and in Java
+[Example.java](examples/src/main/java/Example.java).
+
+## Adding it to a project
+
+**CMake**, with a compiler for C++20:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(orderbook
+        GIT_REPOSITORY https://github.com/FredrikJDahlberg/orderbook.git
+        GIT_TAG        main) # better a commit, so that it stays the same
+FetchContent_MakeAvailable(orderbook)
+target_link_libraries(your_program PRIVATE orderbook::orderbook)
+```
+
+**Gradle:** it is not in Maven Central. Clone it beside your project, and build the two together:
+
+```groovy
+includeBuild '../orderbook'                      // in settings.gradle
+implementation 'org.limitless:orderbook'         // in the dependencies of build.gradle
+```
 
 ## Which book
 
@@ -67,47 +86,16 @@ for each book.
 
 ## Latency
 
-Per message, in nanoseconds, for 67 million order messages of all Nasdaq stocks from 09:30 on 12 September 2025. Each
-includes finding the order and the book and calling `endOfEvent`, but not reading the message.
+Per message, in nanoseconds, for the order messages of all Nasdaq stocks from 09:30 on 12 September 2025. Each includes
+finding the order and the book, but not reading the message. On an Apple M1 Pro, whose clock moves in steps of 42 ns. It
+has not been measured on Linux.
 
 | | p50 | p99 | p99.9 |
 | --- | ---: | ---: | ---: |
-| `BY_LEVEL` | 125 | 750 | 1,083 |
-| `BY_ORDER` | 125 | 750 | 1,083 |
-| `BY_LEVEL` with a `std::map` of levels | 166 | 1,250 | 1,667 |
-| No levels, only the orders | 42 | 333 | 417 |
+| C++ | 125 | 750 to 834 | 1,083 to 1,291 |
+| Java 25 | 125 to 166 | 708 to 709 | 3,250 to 3,542 |
 
-Measured on an Apple M1 Pro with Apple Clang 21, on macOS without a core of its own. The clock there moves in steps of 42
-ns, and reading it is included. In groups of 16 messages, which hides that but also evens out slow ones, the time per
-message of `BY_LEVEL` is 141 ns at p50, 307 at p99 and 500 at p99.9.
-
-Half of the changes were at the best price or one level from it, 90 % within 53 levels and 99 % within 1,210. The larger
-side of the changed book had 102 levels at p50 and 6,555 at p99.
-
-### Near the best price
-
-The same for the 20 most active instruments alone, 15.6 million messages with those before 09:30, which are not timed.
-Here the best bid and ask are also read after each message.
-
-| Changes | Share | p50 | p99 | p99.9 |
-| --- | ---: | ---: | ---: | ---: |
-| In the best 10 levels | 66 % | 42 | 208 | 292 |
-| Deeper | 34 % | 125 | 541 | 1,125 |
-
-These are the usual values. In 5 of 21 runs, something else on the computer raised p99.9 in the best 10 levels to between
-1,700 and 2,900 ns, whatever the levels were kept in.
-
-### Other ways to keep the levels
-
-These were compared with programs that are not in this repository.
-
-- **A circular buffer** of 64 ticks from near the best price, with a bit for each and a sorted array for what is deeper.
-  For the 20 instruments it was the same to the clock step in the best 10 levels, and 47 ns instead of 42 at p50 in
-  groups of 8. For all instruments it was about 10 % faster there at p99 and p99.9, in one run. It also must know the
-  tick size.
-- **Levels sorted in place**: the same in the best 10 levels of the 20 instruments, but 959 ns at p99 and 3,125 at p99.9
-  for deeper changes.
-- **Comparing 16 prices at once**: 2 to 4 % faster at p50 in groups of 16, and nothing consistent beyond.
+[Measurements](docs/measurements.md) has the details, the times near the best price, and other designs that were tried.
 
 ## Java
 
@@ -131,46 +119,54 @@ if (ericsson.endOfEvent() == 0 && ericsson.best(Side.BID, bid)) { /* bid.price()
   memory by its address, which is checked only with `-ea`: run tests with it.
 - **Limits:** a store has room for at most 33,554,432 orders. Quantities are signed, and a negative one is refused.
 
-Latency for the same messages as above, on Java 25, in nanoseconds per message. The ranges are of several runs.
+## Building and testing
 
-| | p50 | p99 | p99.9 |
-| --- | ---: | ---: | ---: |
-| Java, one at a time | 125 to 166 | 708 to 709 | 3,250 to 3,542 |
-| C++, one at a time | 125 | 750 to 834 | 1,083 to 1,291 |
-| Java, groups of 16 | 177 to 180 | 370 to 456 | 555 to 844 |
-| C++, groups of 16 | 141 to 143 | 307 to 331 | 500 to 604 |
-
-About 2 in 1,000 messages took 2 to 5 µs in Java. It is not known why. It was the same with everything on the heap, and
-one run of the same program had six times fewer, so it depends on more than the book. It should be measured again on
-Linux with a core of its own.
-
-Also tried, in groups of 16: everything in arrays on the heap, 195 to 198 ns at p50; reading through Agrona's
-`UnsafeBuffer` without its checks, 214 to 216; and [fsmp4j](https://github.com/FredrikJDahlberg/fsmp4j) for the orders,
-240 to 242.
-
-## Tests
+The C++ library is only headers, so there is nothing to build but its tests. They need CMake 3.22 and GCC 11, Clang 18 or
+a recent Apple Clang, and use GoogleTest, which CMake fetches if it is not installed:
 
 ```sh
-cmake -B cmake-build-release && cmake --build cmake-build-release && ctest --test-dir cmake-build-release
-gradle check
+git clone https://github.com/FredrikJDahlberg/orderbook.git
+cd orderbook
+cmake -B build
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
 ```
 
-Random changes, some of them wrong, are made to three books that share a store. After each, everything is compared with a
-slow and simple book. `-DORDERBOOK_SANITIZE=ON` stops at memory faults and undefined behavior.
+`-DORDERBOOK_SANITIZE=ON` for the first `cmake` makes the tests stop at memory faults and undefined behavior.
 
-`orderbook_replay` does the same with a day of Nasdaq TotalView-ITCH 5.0, and takes the times above:
+The Java library needs JDK 21 or later and Gradle 9. This builds the jar in `build/libs` and runs the tests:
 
 ```sh
-gunzip -c day.gz | cmake-build-release/orderbook_replay check
-gunzip -c day.gz | cmake-build-release/orderbook_replay time by_level
-gunzip -c day.gz | cmake-build-release/orderbook_replay depth
+gradle build
+```
+
+The examples are projects of their own:
+
+```sh
+cmake -S examples -B build-example -DFETCHCONTENT_SOURCE_DIR_ORDERBOOK="$PWD"
+cmake --build build-example && build-example/example
+gradle -p examples run
+```
+
+The tests make random changes, some of them wrong, to three books that share a store. After each, everything is compared
+with a slow and simple book. GitHub runs them on Linux after every push, on x86-64 and arm64, with GCC and Clang and with
+Java 21 and 25.
+
+### With a day of Nasdaq messages
+
+`orderbook_replay` does the same with a day of Nasdaq TotalView-ITCH 5.0, and measures the latency:
+
+```sh
+gunzip -c day.gz | build/orderbook_replay check
+gunzip -c day.gz | build/orderbook_replay time by_level
+gunzip -c day.gz | build/orderbook_replay depth
 ```
 
 To compare the versions, `digest` prints a number for the best three levels after every message and for all levels and
 orders at the end. The numbers must be the same:
 
 ```sh
-gunzip -c day.gz | cmake-build-release/orderbook_replay digest by_order
+gunzip -c day.gz | build/orderbook_replay digest by_order
 gunzip -c day.gz | java --add-opens=java.base/jdk.internal.misc=ALL-UNNAMED -Xmx1g \
     -cp "$(gradle -q testClasspath)" org.limitless.orderbook.Replay digest by_order
 ```

@@ -1,0 +1,76 @@
+name: ci
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpp:
+    name: C++, ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x86-64 GCC, runner: ubuntu-24.04, cxx: g++, options: "" }
+          - { name: x86-64 Clang sanitizers, runner: ubuntu-24.04, cxx: clang++, options: -DORDERBOOK_SANITIZE=ON }
+          - { name: arm64 GCC sanitizers, runner: ubuntu-24.04-arm, cxx: g++, options: -DORDERBOOK_SANITIZE=ON }
+          - { name: arm64 Clang, runner: ubuntu-24.04-arm, cxx: clang++, options: "" }
+    env:
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: cmake -B build ${{ matrix.options }} && cmake --build build --parallel 4
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel 4
+      # As another project would use the library, but with this commit.
+      - name: Example
+        run: |
+          cmake -S examples -B build-example -DFETCHCONTENT_SOURCE_DIR_ORDERBOOK="$PWD"
+          cmake --build build-example
+          test "$(build-example/example)" = "300 at 994000, 300 at 995000"
+
+  oldest:
+    name: C++, Ubuntu 22.04 with its own CMake and GCC
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 15
+    steps:
+      - name: Install tools
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates cmake g++ git make
+      - uses: actions/checkout@v7
+      - name: Build
+        run: cmake -B build && cmake --build build --parallel 4
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel 4
+
+  java:
+    name: Java ${{ matrix.java }}, ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [21, 25]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: 9.2.1
+      - name: Test
+        run: gradle --console=plain check
+      - name: Example
+        run: test "$(gradle -q -p examples run)" = "300 at 994000, 300 at 995000"

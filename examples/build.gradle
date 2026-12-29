@@ -1,0 +1,15 @@
+// The README's Java example as a project of its own, which gets the library as any other would.
+plugins {
+    id 'application'
+}
+
+repositories { mavenCentral() }
+
+dependencies {
+    implementation 'org.limitless:orderbook'
+}
+
+application {
+    mainClass = 'Example'
+    applicationDefaultJvmArgs = ['--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED']  // Agrona needs it
+}
