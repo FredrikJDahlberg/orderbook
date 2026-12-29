@@ -1,0 +1,34 @@
+plugins {
+    id 'java-library'
+}
+
+group = 'org.limitless'
+version = '0.1.0'
+
+repositories { mavenCentral() }
+
+dependencies {
+    implementation 'org.agrona:agrona:2.7.2'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+    options.compilerArgs += ['-Xlint:all', '-Werror']
+}
+
+// The tests are a plain main class, so there is no test framework to fetch.
+tasks.named('test') { enabled = false }
+def bookTest = tasks.register('bookTest', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'org.limitless.orderbook.OrderBookTest'
+    enableAssertions = true
+    jvmArgs '--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED'  // Agrona's UnsafeBuffer needs it
+}
+tasks.named('check') { dependsOn bookTest }
+
+// For running Replay with java itself, as Gradle does not pass on what is piped to it.
+tasks.register('testClasspath') {
+    dependsOn 'testClasses'
+    def path = sourceSets.test.runtimeClasspath
+    doLast { println path.asPath }
+}

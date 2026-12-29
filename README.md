@@ -1,7 +1,7 @@
 # orderbook
 
-Follows the order books of a market, for one or many instruments. A header-only C++20 library without dependencies. It
-matches nothing: it shows what a feed says.
+Follows the order books of a market, for one or many instruments. It matches nothing: it shows what a feed says. There
+are two versions that do the same: a header-only C++20 library without dependencies, and one for [Java 21](#java).
 
 ```cpp
 #include "org/limitless/orderbook/OrderBook.hpp"
@@ -109,10 +109,50 @@ These were compared with programs that are not in this repository.
   for deeper changes.
 - **Comparing 16 prices at once**: 2 to 4 % faster at p50 in groups of 16, and nothing consistent beyond.
 
+## Java
+
+```java
+var store = new OrderStore(1_000_000);
+var ericsson = new OrderBook(store);  // or new OrderBook(store, Detail.BY_ORDER, 64)
+var bid = new Level();                // a flyweight, to be used again and again
+
+if (ericsson.add(17, Side.BID, 99_4000, 500) != Result.OK) { /* the feed or the capacity is wrong */ }
+ericsson.reduce(17, 200);
+
+if (ericsson.endOfEvent() == 0 && ericsson.best(Side.BID, bid)) { /* bid.price(), bid.quantity(), bid.orders() */ }
+```
+
+- **Memory:** orders and price levels are outside the heap, with the same layout of a level and of an order as in C++. No
+  garbage is made, except when a side has more levels than ever before. The JVM limits this memory to the size of the
+  heap, unless `-XX:MaxDirectMemorySize` says otherwise.
+- **Flyweights:** `Level` and `Order` show what is in that memory, as in SBE. The caller makes them, and the book points
+  them at a level or an order. They show it until the book changes, so copy what must be kept.
+- **Agrona** is the only dependency, and needs `--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED`. The books read
+  memory by its address, which is checked only with `-ea`: run tests with it.
+- **Limits:** a store has room for at most 33,554,432 orders. Quantities are signed, and a negative one is refused.
+
+Latency for the same messages as above, on Java 25, in nanoseconds per message. The ranges are of several runs.
+
+| | p50 | p99 | p99.9 |
+| --- | ---: | ---: | ---: |
+| Java, one at a time | 125 to 166 | 708 to 709 | 3,250 to 3,542 |
+| C++, one at a time | 125 | 750 to 834 | 1,083 to 1,291 |
+| Java, groups of 16 | 177 to 180 | 370 to 456 | 555 to 844 |
+| C++, groups of 16 | 141 to 143 | 307 to 331 | 500 to 604 |
+
+About 2 in 1,000 messages took 2 to 5 µs in Java. It is not known why. It was the same with everything on the heap, and
+one run of the same program had six times fewer, so it depends on more than the book. It should be measured again on
+Linux with a core of its own.
+
+Also tried, in groups of 16: everything in arrays on the heap, 195 to 198 ns at p50; reading through Agrona's
+`UnsafeBuffer` without its checks, 214 to 216; and [fsmp4j](https://github.com/FredrikJDahlberg/fsmp4j) for the orders,
+240 to 242.
+
 ## Tests
 
 ```sh
-cmake -B build && cmake --build build && ctest --test-dir build
+cmake -B cmake-build-release && cmake --build cmake-build-release && ctest --test-dir cmake-build-release
+gradle check
 ```
 
 Random changes, some of them wrong, are made to three books that share a store. After each, everything is compared with a
@@ -121,9 +161,18 @@ slow and simple book. `-DORDERBOOK_SANITIZE=ON` stops at memory faults and undef
 `orderbook_replay` does the same with a day of Nasdaq TotalView-ITCH 5.0, and takes the times above:
 
 ```sh
-gunzip -c day.gz | build/orderbook_replay check
-gunzip -c day.gz | build/orderbook_replay time by_level
-gunzip -c day.gz | build/orderbook_replay depth
+gunzip -c day.gz | cmake-build-release/orderbook_replay check
+gunzip -c day.gz | cmake-build-release/orderbook_replay time by_level
+gunzip -c day.gz | cmake-build-release/orderbook_replay depth
+```
+
+To compare the versions, `digest` prints a number for the best three levels after every message and for all levels and
+orders at the end. The numbers must be the same:
+
+```sh
+gunzip -c day.gz | cmake-build-release/orderbook_replay digest by_order
+gunzip -c day.gz | java --add-opens=java.base/jdk.internal.misc=ALL-UNNAMED -Xmx1g \
+    -cp "$(gradle -q testClasspath)" org.limitless.orderbook.Replay digest by_order
 ```
 
 The data is not in this repository.

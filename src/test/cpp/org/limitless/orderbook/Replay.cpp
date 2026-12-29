@@ -6,6 +6,8 @@
 //   gunzip -c day.gz | orderbook_replay check [part parts]    compares them with the reference books
 //   gunzip -c day.gz | orderbook_replay time books [group]    measures them from 09:30, in groups of 1 or more messages
 //   gunzip -c day.gz | orderbook_replay depth                 how far from the best price the changes are
+//   gunzip -c day.gz | orderbook_replay digest books          a number for the book after each message, which must be
+//                                                             the same as from the Java version; not tree or none
 //
 // The books are by_level, by_order, tree or none: see OtherLevels.hpp for the last two.
 // A time is that of a group divided by its size, so a slow message is spread over its group.
@@ -295,6 +297,79 @@ int measure(const char* const name, const std::size_t group)
     return refused == 0 ? 0 : 1;
 }
 
+class Digest
+{
+  public:
+    void mix(const std::uint64_t value)
+    {
+        m_value = (m_value ^ value) * 0x9E3779B97F4A7C15ull;
+        m_value ^= m_value >> 32;
+    }
+
+    template<typename Book>
+    void mix(const Book& book, const std::size_t most, const bool withOrders)
+    {
+        for (const Side side : { Side::BID, Side::ASK })
+        {
+            mix(book.depth(side));
+            for (std::size_t depth = 0; depth < std::min(most, book.depth(side)); ++depth)
+            {
+                const Level& level = *book.level(side, depth);
+                mix(static_cast<std::uint64_t>(level.price));
+                mix(level.quantity);
+                mix(level.orders);
+                if constexpr (requires { book.forEachOrder(level, [](const Order&) {}); })
+                {
+                    if (withOrders)
+                    {
+                        book.forEachOrder(level, [&](const Order& order) {
+                            mix(order.id);
+                            mix(order.quantity);
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    [[nodiscard]] unsigned long long value() const
+    {
+        return m_value;
+    }
+
+  private:
+    std::uint64_t m_value = 0;
+};
+
+template<typename Book>
+int digest()
+{
+    OrderStore store(ORDERS);
+    auto books = makeBooks<Book>(store);
+    Digest digest;
+    unsigned long long count = 0;
+    unsigned long long refused = 0;
+    for (Message message{}; read(message);)
+    {
+        Book& book = books[message.book];
+        const Result result = apply(book, message);
+        refused += result != Result::OK;
+        digest.mix(static_cast<std::uint64_t>(result));
+        digest.mix(book.endOfEvent());
+        digest.mix(book, 3, false);
+        if (++count % 20'000'000 == 0)
+        {
+            std::printf("%llu %016llx\n", count, digest.value());
+        }
+    }
+    for (const Book& book : books)
+    {
+        digest.mix(book, UNCHANGED, true);
+    }
+    std::printf("%llu messages, %llu refused, %u orders left: %016llx\n", count, refused, store.size(), digest.value());
+    return 0;
+}
+
 int depth()
 {
     OrderStore store(ORDERS);
@@ -346,6 +421,18 @@ int main(const int argc, const char* const* const argv)
     if (mode == "depth" && argc == 2)
     {
         return depth();
+    }
+    if (mode == "digest" && argc == 3)
+    {
+        const std::string books = argv[2];
+        if (books == "by_level")
+        {
+            return digest<OrderBook<>>();
+        }
+        if (books == "by_order")
+        {
+            return digest<OrderBook<Detail::BY_ORDER>>();
+        }
     }
     if (mode == "time" && (argc == 3 || argc == 4))
     {
