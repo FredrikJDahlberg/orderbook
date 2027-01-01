@@ -87,13 +87,13 @@ public final class OrderStore {
     }
 
     /**
-     * Makes room for an order, of which only the number is set. There must be none with this number.
+     * Makes room for an order, of which only the number is set. There must be none with this number, and the store must
+     * not be full.
      *
-     * @return its place, or NO_ORDER if there is no room
+     * @return its place
      */
     int add(long id) {
         int place = free;
-        if (place == NO_ORDER) return NO_ORDER;
         int slot = slotOf(id);
         assert placeOfSlot(slot) == NO_ORDER;
         free = next(place);
@@ -105,6 +105,23 @@ public final class OrderStore {
 
     /** The place must have an order. */
     void remove(int place) {
+        removeSlot(place);
+        putInt(place, Order.BOOK, 0);
+        setNext(place, free);
+        free = place;
+        size--;
+    }
+
+    /** Gives an order another number, which no order may have. It keeps its place and everything else. */
+    void renumber(int place, long id) {
+        removeSlot(place);
+        int slot = slotOf(id);
+        assert placeOfSlot(slot) == NO_ORDER;
+        setSlot(slot, id, place);
+        UnsafeApi.putLong(orderAt(place, Order.ID), id);
+    }
+
+    private void removeSlot(int place) {
         int hole = slotOf(getLong(place, Order.ID));
         assert placeOfSlot(hole) == place;
         // Moves later ones back over the hole, unless that would be before where the search for them starts.
@@ -116,17 +133,17 @@ public final class OrderStore {
             }
         }
         setPlaceOfSlot(hole, NO_ORDER);
-        putInt(place, Order.BOOK, 0);
-        setNext(place, free);
-        free = place;
-        size--;
     }
 
     /** Numbers the books, from 1. */
     int nextBook() { return ++books; }
 
-    /** Numbers often follow each other, so they are spread. */
-    private int home(long id) { return (int) (id * 0x9E3779B97F4A7C15L >>> shift); }
+    /** Spreads the numbers, also those that are all multiples of something or have parts with a meaning. */
+    int home(long id) {
+        long hash = (id ^ id >>> 32) * 0x9E3779B97F4A7C15L;
+        hash = (hash ^ hash >>> 32) * 0xBF58476D1CE4E5B9L;
+        return (int) (hash >>> shift);
+    }
 
     /** Where the order is, or else the empty slot where it would be. At most half of the slots are used. */
     private int slotOf(long id) {

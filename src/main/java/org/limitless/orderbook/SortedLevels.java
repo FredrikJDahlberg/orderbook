@@ -38,14 +38,18 @@ final class SortedLevels {
     }
 
     private void allocate(int room) {
-        this.room = room;
+        // First, as it may fail: then nothing has changed.
         buffer = new UnsafeBuffer(ByteBuffer.allocateDirect(Math.multiplyExact(room, ROOM_LENGTH)));
+        this.room = room;
         address = buffer.addressOffset();
         places = room * Long.BYTES;
         levels = places + room * Integer.BYTES;
     }
 
     int size() { return size; }
+
+    /** Whether another level needs more memory. */
+    boolean isFull() { return size == room; }
 
     /** The depth is 0 for the best, and less than size(). */
     int get(int depth) { return offset(place(size - 1 - depth)); }
@@ -60,7 +64,12 @@ final class SortedLevels {
         return end != 0 && key(end - 1) == key ? offset(place(end - 1)) : NO_LEVEL;
     }
 
-    /** The level is made if there is none, without orders. Sets depth. */
+    /** Makes sure that findOrAdd(price) will not allocate. If there is no memory, this fails and changes nothing. */
+    void makeRoom(long price) {
+        if (size == room && find(price) == NO_LEVEL) grow();
+    }
+
+    /** The level is made if there is none, without orders. If there is no memory, nothing is changed. Sets depth. */
     int findOrAdd(long price) {
         long key = price * sign;
         int end = endOf(key);

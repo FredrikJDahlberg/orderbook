@@ -3,7 +3,9 @@
 
 package org.limitless.orderbook;
 
+import java.lang.management.BufferPoolMXBean;
 import java.lang.management.ManagementFactory;
+import java.nio.ByteBuffer;
 import java.util.*;
 
 /** Plain checks without a test framework, so that the project needs nothing but Agrona. */
@@ -28,6 +30,9 @@ public final class OrderBookTest {
 
     public static void main(String[] args) {
         simple();
+        withoutMemory();
+        clearsOnlyItsOwn();
+        spreadsNumbers();
         levelBook();
         for (int seed = 1; seed <= 5; seed++) {
             for (var detail : Detail.values()) {
@@ -69,6 +74,93 @@ public final class OrderBookTest {
         refused(() -> other.first(bid, order));
         refused(() -> new OrderStore(0));
         refused(() -> new OrderStore(OrderStore.MAX_CAPACITY + 1));
+    }
+
+    /** A change that needs memory when there is none must fail and change nothing. */
+    private static void withoutMemory() {
+        for (var detail : Detail.values()) {
+            var store = new OrderStore(10);
+            var book = new OrderBook(store, detail, 2);
+            var levelBook = new LevelBook(2);
+            var order = new Order();
+            var level = new Level();
+            check(book.add(1, Side.BID, 100, 10) == Result.OK, "add");
+            check(book.add(2, Side.BID, 100, 20) == Result.OK, "add");
+            check(book.add(3, Side.BID, 101, 30) == Result.OK, "add");
+            levelBook.set(Side.BID, 100, 10, 1);
+            levelBook.set(Side.BID, 101, 10, 1);
+            book.endOfEvent();
+            levelBook.endOfEvent();
+            var rest = takeDirectMemory();
+            noMemory(() -> book.add(4, Side.BID, 102, 1));
+            noMemory(() -> book.replace(1, 4, 102, 1));
+            noMemory(() -> levelBook.set(Side.BID, 102, 1, 1));
+            check(book.endOfEvent() == BookSides.UNCHANGED && levelBook.endOfEvent() == BookSides.UNCHANGED, "changed");
+            check(store.size() == 3 && !book.find(4, order) && book.find(1, order) && order.quantity() == 10, "orders");
+            check(book.depth(Side.BID) == 2 && levelBook.depth(Side.BID) == 2, "levels");
+            check(book.level(Side.BID, 1, level) && level.quantity() == 30 && level.orders() == 2, "level");
+            // These need no more memory.
+            check(book.add(4, Side.BID, 101, 1) == Result.OK && book.remove(4) == Result.OK, "same price");
+            check(book.replace(3, 4, 102, 1) == Result.OK, "the only one at its price");
+            check(book.best(Side.BID, level) && level.price() == 102 && book.depth(Side.BID) == 2, "replaced");
+            check(rest.capacity() > 0, "rest");
+            rest = null;  // the next allocation collects it
+            check(book.add(5, Side.BID, 103, 1) == Result.OK && book.depth(Side.BID) == 3, "memory again");
+        }
+    }
+
+    private static void noMemory(Runnable change) {
+        try {
+            change.run();
+        }
+        catch (OutOfMemoryError e) {
+            checks++;
+            return;
+        }
+        throw new AssertionError("there was memory");
+    }
+
+    /** Takes all that is left. build.gradle sets a limit, so that it is not much. */
+    private static ByteBuffer takeDirectMemory() {
+        var vm = ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class);
+        long limit = Long.parseLong(vm.getVMOption("MaxDirectMemorySize").getValue());
+        check(limit > 0, "run with -XX:MaxDirectMemorySize");
+        noMemory(() -> ByteBuffer.allocateDirect(Math.toIntExact(limit)));  // this first frees what is no longer used
+        long used = ManagementFactory.getPlatformMXBeans(BufferPoolMXBean.class).stream()
+            .filter(p -> p.getName().equals("direct")).mapToLong(BufferPoolMXBean::getMemoryUsed).sum();
+        return ByteBuffer.allocateDirect(Math.toIntExact(limit - used));
+    }
+
+    private static void clearsOnlyItsOwn() {
+        var store = new OrderStore(6);
+        OrderBook book = new OrderBook(store), other = new OrderBook(store);
+        var order = new Order();
+        var level = new Level();
+        for (int id = 1; id <= 6; id++)
+            check((id % 2 == 0 ? book : other).add(id, id < 4 ? Side.BID : Side.ASK, 100, 10) == Result.OK, "add");
+        check(book.remove(4) == Result.OK && book.replace(2, 20, 99, 5) == Result.OK, "change");
+        book.clear();
+        check(store.size() == 3 && !book.find(20, order) && !book.find(6, order), "cleared");
+        check(book.depth(Side.BID) + book.depth(Side.ASK) == 0, "no levels");
+        check(other.find(3, order) && other.best(Side.BID, level) && level.orders() == 2, "the other book");
+        check(book.add(2, Side.BID, 98, 1) == Result.OK, "used again");
+        book.clear();
+        other.clear();
+        check(store.size() == 0, "empty");
+    }
+
+    /** Whatever the numbers are multiples of, few of them may want the same slot. */
+    private static void spreadsNumbers() {
+        int count = 1 << 16;
+        var store = new OrderStore(count);
+        for (long step : new long[] {1, 1_000, 100_000, 100_000_000, 1L << 16, 1L << 20, 1L << 32, 1L << 40}) {
+            var wanted = new int[2 * count];
+            int most = 0;
+            for (int i = 0; i < count; i++) most = Math.max(most, ++wanted[store.home(i * step)]);
+            check(most <= 12, most + " in one slot with steps of " + step);
+            int used = (int) Arrays.stream(wanted).filter(n -> n > 0).count();
+            check(used > count * 3 / 4, "only " + used + " slots with steps of " + step);
+        }
     }
 
     private static void levelBook() {

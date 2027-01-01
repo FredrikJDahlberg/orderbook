@@ -10,12 +10,15 @@ import static org.limitless.orderbook.OrderStore.NO_ORDER;
  * market and matches nothing, so it is crossed if the messages say so. The same as the C++ version's OrderBook.
  *
  * For one thread, the same for all books that share a store. It allocates only when a side has more levels than ever
- * before. A book that is no longer used leaves its orders in the store: clear it first if the store lives on.
+ * before; if there is no memory then, the change fails with an OutOfMemoryError and has changed nothing.
+ *
+ * A book that is no longer used leaves its orders in the store: clear it first if the store lives on.
  */
 public final class OrderBook extends BookSides {
     private final OrderStore store;
     private final int number;
     private final boolean byOrder;
+    private int first = NO_ORDER;  // of all its orders, only with Detail.BY_LEVEL
 
     public OrderBook(OrderStore store) { this(store, Detail.BY_LEVEL, 64); }
 
@@ -31,8 +34,10 @@ public final class OrderBook extends BookSides {
     public Result add(long id, Side side, long price, long quantity) {
         if (quantity <= 0) return Result.QUANTITY;
         if (store.find(id) != NO_ORDER) return Result.DUPLICATE;
+        if (store.size() == store.capacity()) return Result.FULL;
+        (side == Side.BID ? bids : asks).makeRoom(price);  // before anything is changed, as it may fail
         int place = store.add(id);
-        if (place == NO_ORDER) return Result.FULL;
+        link(place);
         put(place, side == Side.BID, price, quantity);
         return Result.OK;
     }
@@ -45,6 +50,7 @@ public final class OrderBook extends BookSides {
         if (quantity <= 0 || quantity > remaining) return Result.QUANTITY;
         if (quantity == remaining) {
             take(place);
+            unlink(place);
             store.remove(place);
             return Result.OK;
         }
@@ -61,6 +67,7 @@ public final class OrderBook extends BookSides {
         int place = placeOf(id);
         if (place == NO_ORDER) return Result.UNKNOWN;
         take(place);
+        unlink(place);
         store.remove(place);
         return Result.OK;
     }
@@ -72,25 +79,24 @@ public final class OrderBook extends BookSides {
         if (quantity <= 0) return Result.QUANTITY;
         if (newId != id && store.find(newId) != NO_ORDER) return Result.DUPLICATE;
         boolean bid = store.isBid(place);
+        SortedLevels levels = bid ? bids : asks;
+        // Before anything is changed, as it may fail. An order alone at its price leaves room for another level.
+        if (levels.isFull() && levels.orders(levels.find(store.price(place))) > 1) levels.makeRoom(price);
         take(place);
-        if (newId != id) {
-            store.remove(place);
-            place = store.add(newId);
-        }
+        if (newId != id) store.renumber(place, newId);
         put(place, bid, price, quantity);
         return Result.OK;
     }
 
-    /** Removes all orders of this book. With Detail.BY_LEVEL this looks through the whole store, which is slow. */
+    /** Removes all orders of this book. */
     public void clear() {
         if (byOrder) {
             clear(bids);
             clear(asks);
         }
         else {
-            for (int place = 0; place < store.capacity(); place++) {
-                if (store.book(place) == number) store.remove(place);
-            }
+            removeFrom(first);
+            first = NO_ORDER;
         }
         bids.clear();
         asks.clear();
@@ -98,13 +104,33 @@ public final class OrderBook extends BookSides {
     }
 
     private void clear(SortedLevels levels) {
-        for (int depth = 0; depth < levels.size(); depth++) {
-            for (int place = levels.first(levels.get(depth)); place != NO_ORDER; ) {
-                int next = store.next(place);
-                store.remove(place);
-                place = next;
-            }
+        for (int depth = 0; depth < levels.size(); depth++) removeFrom(levels.first(levels.get(depth)));
+    }
+
+    /** Removes an order and those linked after it from the store. */
+    private void removeFrom(int place) {
+        while (place != NO_ORDER) {
+            int next = store.next(place);
+            store.remove(place);
+            place = next;
         }
+    }
+
+    /** Without the links by price, all orders of the book are linked, so that clear finds them. */
+    private void link(int place) {
+        if (byOrder) return;
+        store.setPrevious(place, NO_ORDER);
+        store.setNext(place, first);
+        if (first != NO_ORDER) store.setPrevious(first, place);
+        first = place;
+    }
+
+    private void unlink(int place) {
+        if (byOrder) return;
+        int previous = store.previous(place), next = store.next(place);
+        if (previous == NO_ORDER) first = next;
+        else store.setNext(previous, next);
+        if (next != NO_ORDER) store.setPrevious(next, previous);
     }
 
     /** Shows an order until the next change. Returns false, and leaves the flyweight, if this book does not have it. */

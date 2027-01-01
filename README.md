@@ -81,9 +81,6 @@ system set by the system before. Only an addition needs it: give the second book
 - **Memory** is allocated later only when a side has more levels than ever before.
 - **Threads:** a store and its books are for one thread.
 
-`BY_LEVEL` must look through the whole store to `clear` a book. If a market often does that, use `BY_ORDER`, or a store
-for each book.
-
 ## Latency
 
 Per message, in nanoseconds, for the order messages of all Nasdaq stocks from 09:30 on 12 September 2025. Each includes

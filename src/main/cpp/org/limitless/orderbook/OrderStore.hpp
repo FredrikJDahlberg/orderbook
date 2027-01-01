@@ -20,7 +20,7 @@ struct Order
     Price price = 0;
     Quantity quantity = 0; // what remains
     std::uint32_t book = 0;
-    // The orders before and after it at the same price, kept only by a book with Detail::BY_ORDER.
+    // The orders before and after it: at the same price with Detail::BY_ORDER, or else of the same book in no order.
     std::uint32_t previous = NO_ORDER;
     std::uint32_t next = NO_ORDER;
     Side side = Side::BID;
@@ -101,22 +101,21 @@ class OrderStore
     /** The place must have an order. */
     void remove(const std::uint32_t place)
     {
-        std::size_t hole = slotOf(m_orders[place].id);
-        assert(m_slots[hole].place == place);
-        // Moves later ones back over the hole, unless that would be before where the search for them starts.
-        for (std::size_t i = after(hole); m_slots[i].place != NO_ORDER; i = after(i))
-        {
-            if (((i - home(m_slots[i].id)) & mask()) >= ((i - hole) & mask()))
-            {
-                m_slots[hole] = m_slots[i];
-                hole = i;
-            }
-        }
-        m_slots[hole] = {};
+        removeSlot(place);
         m_orders[place].book = 0;
         m_orders[place].next = m_free;
         m_free = place;
         --m_size;
+    }
+
+    /** Gives an order another number, which no order may have. It keeps its place and everything else. */
+    void renumber(const std::uint32_t place, const OrderId id)
+    {
+        removeSlot(place);
+        Slot& slot = m_slots[slotOf(id)];
+        assert(slot.place == NO_ORDER);
+        slot = { id, place };
+        m_orders[place].id = id;
     }
 
     /** Numbers the books, from 1. */
@@ -132,6 +131,22 @@ class OrderStore
         std::uint32_t place = NO_ORDER;
     };
 
+    void removeSlot(const std::uint32_t place)
+    {
+        std::size_t hole = slotOf(m_orders[place].id);
+        assert(m_slots[hole].place == place);
+        // Moves later ones back over the hole, unless that would be before where the search for them starts.
+        for (std::size_t i = after(hole); m_slots[i].place != NO_ORDER; i = after(i))
+        {
+            if (((i - home(m_slots[i].id)) & mask()) >= ((i - hole) & mask()))
+            {
+                m_slots[hole] = m_slots[i];
+                hole = i;
+            }
+        }
+        m_slots[hole] = {};
+    }
+
     static std::uint32_t checked(const std::uint32_t capacity)
     {
         if (capacity == 0 || capacity > 1u << 30)
@@ -146,10 +161,12 @@ class OrderStore
         return m_slots.size() - 1;
     }
 
-    /** Numbers often follow each other, so they are spread. */
+    /** Spreads the numbers, also those that are all multiples of something or have parts with a meaning. */
     [[nodiscard]] std::size_t home(const OrderId id) const
     {
-        return static_cast<std::size_t>(id * 0x9E3779B97F4A7C15ull >> m_shift);
+        std::uint64_t hash = (id ^ id >> 32) * 0x9E3779B97F4A7C15ull;
+        hash = (hash ^ hash >> 32) * 0xBF58476D1CE4E5B9ull;
+        return static_cast<std::size_t>(hash >> m_shift);
     }
 
     [[nodiscard]] std::size_t after(const std::size_t slot) const

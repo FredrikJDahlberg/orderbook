@@ -23,6 +23,7 @@ def bookTest = tasks.register('bookTest', JavaExec) {
     mainClass = 'org.limitless.orderbook.OrderBookTest'
     enableAssertions = true
     jvmArgs '--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED'  // Agrona's UnsafeBuffer needs it
+    jvmArgs '-XX:MaxDirectMemorySize=64m'  // one test uses it up
 }
 tasks.named('check') { dependsOn bookTest }
 

@@ -107,6 +107,30 @@ TEST(OrderBook, IsNotReadUntilItIsValid)
     EXPECT_EQ(book.best(Side::BID)->price, 99);
 }
 
+TEST(OrderBook, ClearsOnlyItsOwn)
+{
+    OrderStore store(6);
+    OrderBook<> book(store);
+    OrderBook<> other(store);
+    for (OrderId id = 1; id <= 6; ++id)
+    {
+        ASSERT_EQ((id % 2 == 0 ? book : other).add(id, id < 4 ? Side::BID : Side::ASK, 100, 10), Result::OK);
+    }
+    ASSERT_EQ(book.remove(4), Result::OK); // from the middle
+    ASSERT_EQ(book.replace(2, 20, 99, 5), Result::OK);
+    book.clear();
+    EXPECT_EQ(store.size(), 3u);
+    EXPECT_EQ(book.find(20), nullptr);
+    EXPECT_EQ(book.find(6), nullptr);
+    EXPECT_EQ(book.depth(Side::BID) + book.depth(Side::ASK), 0u);
+    ASSERT_NE(other.find(3), nullptr);
+    EXPECT_EQ(other.best(Side::BID)->orders, 2u);
+    ASSERT_EQ(book.add(2, Side::BID, 98, 1), Result::OK); // it can be used again
+    book.clear();
+    other.clear();
+    EXPECT_EQ(store.size(), 0u);
+}
+
 TEST(OrderStore, HasRoomForSomething)
 {
     EXPECT_THROW(OrderStore(0), std::invalid_argument);
@@ -198,7 +222,7 @@ void compare(const std::uint32_t seed, const std::uint32_t capacity, const Price
         const auto asks = top(reference, number, Side::ASK);
         Result result{};
         Result expected{};
-        if (kind == 0)
+        if (kind < 10)
         {
             book.clear();
             reference.clear(number);
@@ -238,7 +262,7 @@ void compare(const std::uint32_t seed, const std::uint32_t capacity, const Price
         {
             ASSERT_EQ(changed, UNCHANGED);
         }
-        if (isDepthKnown && kind != 0)
+        if (isDepthKnown && kind >= 10)
         {
             const std::size_t first = std::min(firstDifference(bids, top(reference, number, Side::BID)),
                                                firstDifference(asks, top(reference, number, Side::ASK)));

@@ -61,6 +61,7 @@ class OrderBook : public BookSides<Levels>
         {
             return result;
         }
+        link(place);
         put(place, side, price, quantity);
         return Result::OK;
     }
@@ -81,6 +82,7 @@ class OrderBook : public BookSides<Levels>
         if (quantity == order.quantity)
         {
             take(place);
+            unlink(place);
             m_store->remove(place);
             return Result::OK;
         }
@@ -101,6 +103,7 @@ class OrderBook : public BookSides<Levels>
             return Result::UNKNOWN;
         }
         take(place);
+        unlink(place);
         m_store->remove(place);
         return Result::OK;
     }
@@ -109,7 +112,7 @@ class OrderBook : public BookSides<Levels>
     [[nodiscard]] Result replace(const OrderId id, const OrderId newId, const Price price,
                                  const Quantity quantity) noexcept
     {
-        std::uint32_t place = placeOf(id);
+        const std::uint32_t place = placeOf(id);
         if (place == NO_ORDER)
         {
             return Result::UNKNOWN;
@@ -126,15 +129,13 @@ class OrderBook : public BookSides<Levels>
         take(place);
         if (newId != id)
         {
-            m_store->remove(place);
-            [[maybe_unused]] const Result result = m_store->add(newId, place);
-            assert(result == Result::OK);
+            m_store->renumber(place, newId);
         }
         put(place, side, price, quantity);
         return Result::OK;
     }
 
-    /** Removes all orders of this book. With Detail::BY_LEVEL this looks through the whole store, which is slow. */
+    /** Removes all orders of this book. */
     void clear() noexcept
     {
         if constexpr (DETAIL == Detail::BY_ORDER)
@@ -144,24 +145,14 @@ class OrderBook : public BookSides<Levels>
                 const Levels& levels = this->levels(side);
                 for (std::size_t depth = 0; depth < levels.size(); ++depth)
                 {
-                    for (std::uint32_t place = levels[depth].first; place != NO_ORDER;)
-                    {
-                        const std::uint32_t next = (*m_store)[place].next;
-                        m_store->remove(place);
-                        place = next;
-                    }
+                    removeFrom(levels[depth].first);
                 }
             }
         }
         else
         {
-            for (std::uint32_t place = 0; place < m_store->capacity(); ++place)
-            {
-                if ((*m_store)[place].book == m_number)
-                {
-                    m_store->remove(place);
-                }
-            }
+            removeFrom(m_first);
+            m_first = NO_ORDER;
         }
         this->levels(Side::BID).clear();
         this->levels(Side::ASK).clear();
@@ -203,6 +194,46 @@ class OrderBook : public BookSides<Levels>
     {
         const std::uint32_t place = m_store->find(id);
         return place != NO_ORDER && (*m_store)[place].book == m_number ? place : NO_ORDER;
+    }
+
+    /** Removes an order and those linked after it from the store. */
+    void removeFrom(std::uint32_t place)
+    {
+        while (place != NO_ORDER)
+        {
+            const std::uint32_t next = (*m_store)[place].next;
+            m_store->remove(place);
+            place = next;
+        }
+    }
+
+    /** Without the links by price, all orders of the book are linked, so that clear finds them. */
+    void link(const std::uint32_t place)
+    {
+        if constexpr (DETAIL == Detail::BY_LEVEL)
+        {
+            Order& order = (*m_store)[place];
+            order.previous = NO_ORDER;
+            order.next = m_first;
+            if (m_first != NO_ORDER)
+            {
+                (*m_store)[m_first].previous = place;
+            }
+            m_first = place;
+        }
+    }
+
+    void unlink(const std::uint32_t place)
+    {
+        if constexpr (DETAIL == Detail::BY_LEVEL)
+        {
+            const Order& order = (*m_store)[place];
+            (order.previous == NO_ORDER ? m_first : (*m_store)[order.previous].next) = order.next;
+            if (order.next != NO_ORDER)
+            {
+                (*m_store)[order.next].previous = order.previous;
+            }
+        }
     }
 
     void put(const std::uint32_t place, const Side side, const Price price, const Quantity quantity)
@@ -248,6 +279,7 @@ class OrderBook : public BookSides<Levels>
 
     OrderStore* m_store;
     std::uint32_t m_number;
+    std::uint32_t m_first = NO_ORDER; // of all its orders, only with Detail::BY_LEVEL
 };
 
 }

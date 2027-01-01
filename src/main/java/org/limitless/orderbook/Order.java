@@ -13,7 +13,7 @@ public final class Order {
     // The same layout as the C++ version's Order, in the machine's byte order.
     static final int ID = 0, PRICE = 8, QUANTITY = 16;
     static final int BOOK = 24;  // 0 for a free place
-    static final int PREVIOUS = 28, NEXT = 32;  // the orders before and after it at the same price
+    static final int PREVIOUS = 28, NEXT = 32;  // the orders before and after it: see OrderBook.link
     static final int SIDE = 36;
     static final int BLOCK_LENGTH = 40;
 

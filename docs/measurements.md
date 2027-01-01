@@ -32,6 +32,16 @@ Here the best bid and ask are also read after each message.
 These are the usual values. In 5 of 21 runs, something else on the computer raised p99.9 in the best 10 levels to between
 1,700 and 2,900 ns, whatever the levels were kept in.
 
+## Later changes
+
+The tables are from before two changes to the orders. In groups of 16 messages in C++, on the first 1.3 GB of the same day:
+
+- **Linking the orders of a `BY_LEVEL` book**, so that `clear` need not look through the store: no difference.
+- **A stronger hash of the order numbers:** about 8 ns more at p50. Before, numbers that were all multiples of 65,536
+  took 50 steps to find in a full store of a million, and now 1.5, as others do.
+
+In Java the two together took 8 to 10 ns more at p50.
+
 ## Other ways to keep the levels
 
 These were compared with programs that are not in this repository.
